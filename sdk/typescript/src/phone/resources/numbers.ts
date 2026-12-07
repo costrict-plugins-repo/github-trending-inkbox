@@ -1,0 +1,180 @@
+/**
+ * inkbox-phone/resources/numbers.ts
+ *
+ * Phone number CRUD, provisioning, release, and transcript search.
+ */
+
+import { HttpTransport } from "../../_http.js";
+import { FilterMode } from "../../mail/types.js";
+import {
+  AreaCodeAvailability,
+  PhoneNumber,
+  ForwardingTargetType,
+  PhoneTranscript,
+  RawAreaCodeAvailability,
+  RawPhoneNumber,
+  RawPhoneTranscript,
+  parseAreaCodeAvailability,
+  parsePhoneNumber,
+  parsePhoneTranscript,
+} from "../types.js";
+
+const BASE = "/numbers";
+
+export class PhoneNumbersResource {
+  constructor(private readonly http: HttpTransport) {}
+
+  /** List all phone numbers for your organisation. */
+  async list(): Promise<PhoneNumber[]> {
+    const data = await this.http.get<RawPhoneNumber[]>(BASE);
+    return data.map(parsePhoneNumber);
+  }
+
+  /** Get a phone number by ID. */
+  async get(phoneNumberId: string): Promise<PhoneNumber> {
+    const data = await this.http.get<RawPhoneNumber>(
+      `${BASE}/${phoneNumberId}`,
+    );
+    return parsePhoneNumber(data);
+  }
+
+  /**
+   * Update phone number settings. Only provided fields are updated.
+   * Pass a field as `null` to clear it. Clearing a forwarding target requires
+   * switching `incomingCallAction` away from `"forward"` in the same update.
+   *
+   * @param phoneNumberId - UUID of the phone number.
+   * @param options.incomingCallAction - `"auto_accept"`, `"auto_reject"`, `"webhook"`, `"hosted_agent"`, or `"forward"`.
+   * @param options.clientWebsocketUrl - WebSocket URL (wss://) for audio bridging.
+   * @param options.incomingCallWebhookUrl - Webhook URL called for incoming calls when action is `"webhook"`.
+   * @param options.forwardingTargetType - `"phone"` or `"sip"`; use `null` only while switching away from `"forward"`.
+   * @param options.forwardingPhoneNumber - Complete E.164 destination.
+   * @param options.forwardingSipUri - Complete SIP URI using a public DNS hostname.
+   */
+  async update(
+    phoneNumberId: string,
+    options: {
+      incomingCallAction?: string;
+      clientWebsocketUrl?: string | null;
+      incomingCallWebhookUrl?: string | null;
+      forwardingTargetType?: ForwardingTargetType | null;
+      forwardingPhoneNumber?: string | null;
+      forwardingSipUri?: string | null;
+      filterMode?: FilterMode;
+    },
+  ): Promise<PhoneNumber> {
+    const body: Record<string, unknown> = {};
+    if (options.incomingCallAction !== undefined) {
+      body["incoming_call_action"] = options.incomingCallAction;
+    }
+    if ("clientWebsocketUrl" in options) {
+      body["client_websocket_url"] = options.clientWebsocketUrl;
+    }
+    if ("incomingCallWebhookUrl" in options) {
+      body["incoming_call_webhook_url"] = options.incomingCallWebhookUrl;
+    }
+    if (options.forwardingTargetType !== undefined) {
+      body["forwarding_target_type"] = options.forwardingTargetType;
+    }
+    if (options.forwardingPhoneNumber !== undefined) {
+      body["forwarding_phone_number"] = options.forwardingPhoneNumber;
+    }
+    if (options.forwardingSipUri !== undefined) {
+      body["forwarding_sip_uri"] = options.forwardingSipUri;
+    }
+    if (options.filterMode !== undefined) {
+      body["filter_mode"] = options.filterMode;
+    }
+    const data = await this.http.patch<RawPhoneNumber>(
+      `${BASE}/${phoneNumberId}`,
+      body,
+    );
+    return parsePhoneNumber(data);
+  }
+
+  /**
+   * Check whether local numbers are available in a specific 3-digit area code.
+   *
+   * @param options.areaCode - 3-digit North American area code (e.g. `"415"` or `"416"`).
+   * @param options.country - `"US"` (default) or `"CA"`.
+   */
+  async checkAvailability(options: {
+    areaCode: string;
+    country?: string;
+  }): Promise<AreaCodeAvailability> {
+    const data = await this.http.get<RawAreaCodeAvailability>(
+      `${BASE}/availability`,
+      {
+        area_code: options.areaCode,
+        country: options.country ?? "US",
+      },
+    );
+    return parseAreaCodeAvailability(data);
+  }
+
+  /**
+   * Provision a new phone number and link it to an agent identity.
+   *
+   * @param options.agentHandle - Handle of the agent identity to assign this number to.
+   * @param options.type - Number type to provision. Only `"local"` is supported. Defaults to `"local"`.
+   * @param options.state - State or province code to request a number in: a US state
+   *   (e.g. `"NY"`) by default, or a Canadian province or territory (e.g. `"ON"`)
+   *   when `country` is `"CA"`. Cannot be combined with `areaCode`.
+   * @param options.country - `"US"` (the default when omitted) or `"CA"` for a
+   *   Canadian local number. Canadian numbers can send and receive texts as soon
+   *   as they are provisioned.
+   * @param options.areaCode - Optional 3-digit area code (e.g. `"415"` or `"416"`).
+   *   Cannot be combined with `state`.
+   */
+  async provision(options: {
+    agentHandle: string;
+    type?: string;
+    state?: string;
+    country?: string;
+    areaCode?: string;
+  }): Promise<PhoneNumber> {
+    const body: Record<string, unknown> = {
+      agent_handle: options.agentHandle,
+      type: options.type ?? "local",
+    };
+    if (options.state !== undefined) {
+      body["state"] = options.state;
+    }
+    if (options.country !== undefined) {
+      body["country"] = options.country;
+    }
+    if (options.areaCode !== undefined) {
+      body["area_code"] = options.areaCode;
+    }
+    const data = await this.http.post<RawPhoneNumber>(BASE, body);
+    return parsePhoneNumber(data);
+  }
+
+  /**
+   * Release a phone number.
+   *
+   * @param phoneNumberId - UUID of the phone number to release.
+   */
+  async release(phoneNumberId: string): Promise<void> {
+    await this.http.delete(`${BASE}/${phoneNumberId}`);
+  }
+
+  /**
+   * Full-text search across transcripts for a phone number.
+   *
+   * @param phoneNumberId - UUID of the phone number.
+   * @param options.q - Search query string.
+   * @param options.party - Filter by speaker: `"local"` or `"remote"`.
+   * @param options.limit - Maximum number of results (1–200). Defaults to 50.
+   */
+  async searchTranscripts(
+    phoneNumberId: string,
+    options: { q: string; party?: string; limit?: number },
+  ): Promise<PhoneTranscript[]> {
+    const data = await this.http.get<RawPhoneTranscript[]>(
+      `${BASE}/${phoneNumberId}/search`,
+      { q: options.q, party: options.party, limit: options.limit ?? 50 },
+    );
+    return data.map(parsePhoneTranscript);
+  }
+}

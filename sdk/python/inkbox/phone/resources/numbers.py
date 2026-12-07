@@ -1,0 +1,189 @@
+"""
+inkbox/phone/resources/numbers.py
+
+Phone number CRUD, provisioning, release, and transcript search.
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING, Any
+from uuid import UUID
+
+from inkbox.mail.types import FilterMode
+from inkbox.phone.types import AreaCodeAvailability, ForwardingTargetType, PhoneNumber, PhoneTranscript
+
+if TYPE_CHECKING:
+    from inkbox._http import HttpTransport
+
+_BASE = "/numbers"
+_UNSET = object()
+
+
+class PhoneNumbersResource:
+    def __init__(self, http: HttpTransport) -> None:
+        self._http = http
+
+    def list(self) -> list[PhoneNumber]:
+        """List all phone numbers for your organisation."""
+        data = self._http.get(_BASE)
+        return [PhoneNumber._from_dict(n) for n in data]
+
+    def get(self, phone_number_id: UUID | str) -> PhoneNumber:
+        """Get a phone number by ID."""
+        data = self._http.get(f"{_BASE}/{phone_number_id}")
+        return PhoneNumber._from_dict(data)
+
+    def update(
+        self,
+        phone_number_id: UUID | str,
+        *,
+        incoming_call_action: str | None = _UNSET,  # type: ignore[assignment]
+        client_websocket_url: str | None = _UNSET,  # type: ignore[assignment]
+        incoming_call_webhook_url: str | None = _UNSET,  # type: ignore[assignment]
+        forwarding_target_type: ForwardingTargetType | str | None = _UNSET,  # type: ignore[assignment]
+        forwarding_phone_number: str | None = _UNSET,  # type: ignore[assignment]
+        forwarding_sip_uri: str | None = _UNSET,  # type: ignore[assignment]
+        filter_mode: FilterMode | str = _UNSET,  # type: ignore[assignment]
+    ) -> PhoneNumber:
+        """Update phone number settings.
+
+        Pass only the fields you want to change; omitted fields are
+        left as-is. Pass a field as ``None`` to clear it. Clearing a
+        forwarding target requires switching ``incoming_call_action``
+        away from ``"forward"`` in the same update. To attach a
+        text-webhook receiver, use
+        ``inkbox.webhooks.subscriptions.create(phone_number_id=...,
+        url=..., event_types=[...])``.
+
+        Args:
+            phone_number_id: UUID of the phone number.
+            incoming_call_action: ``"auto_accept"``, ``"auto_reject"``,
+                ``"webhook"``, ``"hosted_agent"``, or ``"forward"``.
+            client_websocket_url: WebSocket URL (wss://) for audio bridging.
+            incoming_call_webhook_url: Webhook URL called for incoming calls when action is ``"webhook"``.
+            forwarding_target_type: ``"phone"`` or ``"sip"``. Pass
+                ``None`` to clear while switching away from ``"forward"``.
+            forwarding_phone_number: Complete E.164 destination.
+            forwarding_sip_uri: Complete SIP URI using a public DNS hostname.
+            filter_mode: ``"whitelist"`` or ``"blacklist"``. Admin-only on
+                the server; agent-scoped keys receive 403. A single value
+                governs both inbound voice and SMS.
+
+        Returns:
+            The updated phone number. When ``filter_mode`` was supplied and
+            the value actually changed, ``number.filter_mode_change_notice``
+            is populated with counts of now-redundant rules.
+        """
+        body: dict[str, Any] = {}
+        if incoming_call_action is not _UNSET:
+            body["incoming_call_action"] = incoming_call_action
+        if client_websocket_url is not _UNSET:
+            body["client_websocket_url"] = client_websocket_url
+        if incoming_call_webhook_url is not _UNSET:
+            body["incoming_call_webhook_url"] = incoming_call_webhook_url
+        if forwarding_target_type is not _UNSET:
+            body["forwarding_target_type"] = (
+                forwarding_target_type.value
+                if isinstance(forwarding_target_type, ForwardingTargetType)
+                else forwarding_target_type
+            )
+        if forwarding_phone_number is not _UNSET:
+            body["forwarding_phone_number"] = forwarding_phone_number
+        if forwarding_sip_uri is not _UNSET:
+            body["forwarding_sip_uri"] = forwarding_sip_uri
+        if filter_mode is not _UNSET:
+            body["filter_mode"] = (
+                filter_mode.value
+                if isinstance(filter_mode, FilterMode)
+                else filter_mode
+            )
+        data = self._http.patch(f"{_BASE}/{phone_number_id}", json=body)
+        return PhoneNumber._from_dict(data)
+
+    def check_availability(
+        self,
+        *,
+        area_code: str,
+        country: str = "US",
+    ) -> AreaCodeAvailability:
+        """Check whether local numbers are available in a specific 3-digit area code.
+
+        Args:
+            area_code: 3-digit North American area code (e.g. ``"415"`` or ``"416"``).
+            country: ``"US"`` (default) or ``"CA"``.
+
+        Returns:
+            Availability status for the requested area code.
+        """
+        data = self._http.get(
+            f"{_BASE}/availability",
+            params={"area_code": area_code, "country": country},
+        )
+        return AreaCodeAvailability._from_dict(data)
+
+    def provision(
+        self,
+        *,
+        agent_handle: str,
+        type: str = "local",
+        state: str | None = None,
+        country: str | None = None,
+        area_code: str | None = None,
+    ) -> PhoneNumber:
+        """Provision a new phone number and link it to an agent identity.
+
+        Args:
+            agent_handle: Handle of the agent identity to assign this number to.
+            type: Number type to provision. Only ``"local"`` is supported. Defaults to ``"local"``.
+            state: State or province code to request a number in. A US state
+                (e.g. ``"NY"``) by default, or a Canadian province or territory
+                (e.g. ``"ON"``) when ``country`` is ``"CA"``. Cannot be combined
+                with ``area_code``.
+            country: ``"US"`` (the default when omitted) or ``"CA"`` for a
+                Canadian local number. Canadian numbers can send and receive
+                texts as soon as they are provisioned.
+            area_code: Optional 3-digit area code (e.g. ``"415"`` or ``"416"``).
+                Cannot be combined with ``state``.
+
+        Returns:
+            The provisioned phone number.
+        """
+        body: dict[str, Any] = {"agent_handle": agent_handle, "type": type}
+        if state is not None:
+            body["state"] = state
+        if country is not None:
+            body["country"] = country
+        if area_code is not None:
+            body["area_code"] = area_code
+        data = self._http.post(_BASE, json=body)
+        return PhoneNumber._from_dict(data)
+
+    def release(self, phone_number_id: UUID | str) -> None:
+        """Release a phone number.
+
+        Args:
+            phone_number_id: UUID of the phone number to release.
+        """
+        self._http.delete(f"{_BASE}/{phone_number_id}")
+
+    def search_transcripts(
+        self,
+        phone_number_id: UUID | str,
+        *,
+        q: str,
+        party: str | None = None,
+        limit: int = 50,
+    ) -> list[PhoneTranscript]:
+        """Full-text search across transcripts for a phone number.
+
+        Args:
+            phone_number_id: UUID of the phone number.
+            q: Search query string.
+            party: Filter by speaker: ``"local"`` or ``"remote"``.
+            limit: Maximum number of results (1–200).
+        """
+        data = self._http.get(
+            f"{_BASE}/{phone_number_id}/search",
+            params={"q": q, "party": party, "limit": limit},
+        )
+        return [PhoneTranscript._from_dict(t) for t in data]
